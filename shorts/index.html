@@ -240,13 +240,22 @@ body > nav { background:#15181C !important; }
     out.players = vids.filter(function (v) { return v._ok; }).length;
     out.shown = Array.prototype.filter.call(document.images, function (im) { return im.complete && im.naturalWidth > 0; }).length + " of " + document.images.length;
     out.autoplay = vids.filter(function (v) { return !v.paused; }).length;
+    /* the first video plays for two seconds with its sound switched off, to prove this browser can play it */
+    out.played = document.visibilityState !== "visible" ? "not tried (tab in the background)" : await new Promise(function (res) {
+      var v = vids[0];
+      if (!v || !v._ok) return res(-1);
+      v.muted = true;
+      var pr = v.play();
+      if (pr && pr.catch) pr.catch(function () {});
+      setTimeout(function () { var s = v.currentTime; v.pause(); try { v.currentTime = 0; } catch (e) {} res(Math.round(s * 10) / 10); }, 2600);
+    });
     var vok = out.videos.filter(function (s) { return s[1] === "ok" && s[2] === 1080 && s[3] === 1920; }).length;
     out.ok = !out.bad.length && !out.errors.length && out.pictures_ok === out.pictures && out.covers_ok === out.covers &&
-             out.documents_ok === out.documents && vok === vids.length && vids.length === 6 && out.players === 6 && out.autoplay === 0;
+             out.documents_ok === out.documents && vok === vids.length && vids.length === 6 && out.players === 6 && out.autoplay === 0 && (typeof out.played !== "number" || out.played >= 1);
     var b = document.createElement("div"); b.id = "chk";
     b.textContent = "CHECK " + (out.ok ? "OK" : "PROBLEM") + "\npictures " + out.pictures_ok + "/" + out.pictures + "  covers " + out.covers_ok + "/" + out.covers +
       "  videos " + vok + "/" + vids.length + " at 1080x1920\ndocuments " + out.documents_ok + "/" + out.documents + "  other files " + out.other_ok + "/" + out.other +
-      "  copy buttons " + out.buttons + "\npictures showing " + out.shown + "  players ready " + out.players + "  playing " + out.autoplay +
+      "  copy buttons " + out.buttons + "\npictures showing " + out.shown + "  players ready " + out.players + "  playing by itself " + out.autoplay + "\nplayed with the sound off: " + out.played + (typeof out.played === "number" ? " s" : "") +
       (out.bad.length ? "\nBAD: " + out.bad.join("; ") : "") + (out.errors.length ? "\nERRORS: " + out.errors.join("; ") : "");
     document.body.appendChild(b);
     window.checkResult = out;
