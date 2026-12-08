@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<title>Private review</title>
+<style>
+html, body { margin:0; background:#15181C; color:#E8E4DA; font:17px/1.5 "Avenir Next", Helvetica, Arial, sans-serif; }
+#gate { min-height:100vh; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:24px; text-align:center; }
+#gate h1 { font-size:26px; margin:0 0 10px; }
+#gate p { margin:0 0 18px; color:#A9A59C; max-width:30em; }
+#gate form { display:flex; gap:10px; flex-wrap:wrap; justify-content:center; width:min(560px, 100%); }
+#gate input { flex:1 1 260px; min-width:0; background:#0E1013; border:1px solid #3A4048; border-radius:10px; padding:.7em .9em; color:#E8E4DA; font:inherit; }
+#gate button { font:inherit; font-weight:700; border:0; border-radius:999px; padding:.7em 1.4em; background:#FEB019; color:#15181C; cursor:pointer; }
+[hidden] { display:none !important; }
+.vw { position:relative; }
+.vl { position:absolute; left:50%; bottom:14px; transform:translateX(-50%); background:rgba(14,16,19,.88); color:#E8E4DA; font-size:13px; font-weight:600; padding:.45em 1em; border-radius:999px; white-space:nowrap; }
+@media (max-width:640px) { .vw { max-width:260px; } }
+#chk { position:fixed; left:10px; right:10px; bottom:10px; z-index:99; background:#0E1013; border:2px solid #FEB019; border-radius:12px; padding:12px 14px; font:600 14px/1.45 Menlo, monospace; color:#E8E4DA; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<div id="gate"><h1>Private review page</h1><p id="msg">Opening…</p>
+<form id="f" hidden><input id="code" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="The link you were sent" placeholder="Paste the link you were sent"><button type="submit">Open</button></form></div>
+<script>
+/* Everything this page shows is stored scrambled. The key is the part of the link after the # mark, which the
+   browser keeps to itself and never sends to the server. Without the full link there is nothing to read. */
+(function () {
+  "use strict";
+  function byId(id) { return document.getElementById(id); }
+  function each(list, fn) { Array.prototype.forEach.call(list, fn); }
+  var gate = byId("gate"), msg = byId("msg"), form = byId("f"), box = byId("code");
+  var enc = window.TextEncoder ? new TextEncoder() : null;
+  var K = null, M = null, cache = {}, check = false;
+  var touch = navigator.maxTouchPoints > 1 && !/Windows/.test(navigator.userAgent);
+
+  function say(text, ask) { msg.textContent = text; form.hidden = !ask; }
+  function hex(u) { var s = ""; for (var i = 0; i < u.length; i++) s += (u[i] < 16 ? "0" : "") + u[i].toString(16); return s; }
+  function clean(t) {
+    t = String(t || ""); var i = t.lastIndexOf("#"); if (i >= 0) t = t.slice(i + 1);
+    return t.split("&")[0].toLowerCase().replace(/[^a-z2-7]/g, "");
+  }
+  function rel(v) { try { return decodeURIComponent(v); } catch (e) { return v; } }
+
+  async function sha(s) { return new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(s))); }
+  async function keys(code) {
+    return {
+      aes: await crypto.subtle.importKey("raw", await sha("enc|" + code), { name: "AES-CBC" }, false, ["decrypt"]),
+      mac: await crypto.subtle.importKey("raw", await sha("mac|" + code), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"])
+    };
+  }
+  async function nameOf(path) {
+    return hex(new Uint8Array(await crypto.subtle.sign("HMAC", K.mac, enc.encode("name|" + path))).subarray(0, 10));
+  }
+  async function pull(name, size, onpart) {
+    var r = await fetch("d/" + name + ".bin");
+    if (r.status === 404) throw new Error("none");
+    if (!r.ok) throw new Error("net");
+    if (!onpart || !size || !r.body || !r.body.getReader) return new Uint8Array(await r.arrayBuffer());
+    var rd = r.body.getReader(), parts = [], got = 0;
+    for (;;) { var x = await rd.read(); if (x.done) break; parts.push(x.value); got += x.value.length; onpart(Math.min(1, got / size)); }
+    var u = new Uint8Array(got), o = 0;
+    parts.forEach(function (p) { u.set(p, o); o += p.length; });
+    return u;
+  }
+  async function unlock(name, size, onpart) {
+    var u = await pull(name, size, onpart), n = u.length;
+    if (n < 64 || !(await crypto.subtle.verify("HMAC", K.mac, u.subarray(n - 32), u.subarray(0, n - 32)))) throw new Error("bad");
+    return crypto.subtle.decrypt({ name: "AES-CBC", iv: u.subarray(0, 16) }, K.aes, u.subarray(16, n - 32));
+  }
+  /* one file, opened once: -> { blob, url } */
+  function file(path, onpart) {
+    if (!cache[path]) {
+      var f = M.files[path];
+      cache[path] = unlock(f.b, f.n, onpart).then(function (buf) {
+        var blob = new Blob([buf], { type: f.t });
+        return { blob: blob, url: URL.createObjectURL(blob) };
+      });
+      cache[path].catch(function () { delete cache[path]; });
+    }
+    return cache[path];
+  }
+  function pool(jobs, n) {
+    var i = 0, runners = [];
+    function next() { if (i >= jobs.length) return Promise.resolve(); var j = jobs[i++]; return j().catch(function () {}).then(next); }
+    for (var k = 0; k < n; k++) runners.push(next());
+    return Promise.all(runners);
+  }
+
+  function build() {
+    var doc = new DOMParser().parseFromString(M.page, "text/html"), scripts = [];
+    each(doc.querySelectorAll("script"), function (s) { scripts.push(s.textContent); s.parentNode.removeChild(s); });
+    function mark(el, attr, as) {
+      var p = rel(el.getAttribute(attr) || "");
+      if (!M.files[p]) return null;
+      el.setAttribute(as, p); el.removeAttribute(attr);
+      return M.files[p];
+    }
+    each(doc.querySelectorAll("img[src]"), function (im) {
+      var f = mark(im, "src", "data-f");
+      if (!f) return;
+      im.removeAttribute("loading");
+      if (f.w) { im.setAttribute("width", f.w); im.setAttribute("height", f.h); im.style.height = "auto"; }
+    });
+    each(doc.querySelectorAll("video"), function (v) { mark(v, "src", "data-f"); mark(v, "poster", "data-p"); v.removeAttribute("controls"); });
+    each(doc.querySelectorAll("a[href]"), function (a) { if (mark(a, "href", "data-f")) a.setAttribute("href", "#"); });
+
+    document.title = doc.title;
+    each(doc.querySelectorAll("style"), function (s) { document.head.appendChild(document.importNode(s, true)); });
+    gate.parentNode.removeChild(gate);
+    each(Array.prototype.slice.call(doc.body.childNodes), function (n) { document.body.appendChild(document.importNode(n, true)); });
+    scripts.forEach(function (t) { var s = document.createElement("script"); s.textContent = t; document.body.appendChild(s); });
+
+    /* links inside the page scroll there without touching the address bar, so the key stays in it */
+    each(document.querySelectorAll('a[href^="#"]'), function (a) {
+      var id = a.getAttribute("href").slice(1);
+      if (!id || a.hasAttribute("data-f")) return;
+      a.addEventListener("click", function (e) {
+        e.preventDefault();
+        var t = document.getElementById(id), nav = document.querySelector("nav");
+        if (t) window.scrollTo(0, Math.max(0, t.getBoundingClientRect().top + window.pageYOffset - (nav ? nav.offsetHeight : 0) + 16));
+      });
+    });
+
+    /* pictures, covers and documents: small, so they all open right away, four at a time, in page order */
+    var jobs = [];
+    each(document.querySelectorAll("img[data-f], video[data-p]"), function (el) {
+      var isVideo = el.tagName === "VIDEO", p = el.getAttribute(isVideo ? "data-p" : "data-f");
+      jobs.push(function () { return file(p).then(function (x) { if (isVideo) el.poster = x.url; else el.src = x.url; }); });
+    });
+    each(document.querySelectorAll("a[data-f]"), function (a) {
+      var p = a.getAttribute("data-f"), f = M.files[p];
+      if (f.t === "video/mp4") return saver(a, p, f);
+      function ready(x) { a.href = x.url; a.target = "_blank"; a.setAttribute("data-ready", "1"); }
+      jobs.push(function () { return file(p).then(ready); });
+      a.addEventListener("click", function (e) { if (!a.getAttribute("data-ready")) { e.preventDefault(); file(p).then(ready, function () {}); } });
+    });
+    var small = pool(jobs, 4);
+
+    /* the six players: each video opens when you scroll near it, one at a time */
+    var queue = [], busy = false;
+    function pump() {
+      if (busy || !queue.length) return;
+      busy = true;
+      var v = queue.shift(), pill = v._pill;
+      pill.textContent = "Loading video…";
+      file(v.getAttribute("data-f"), function (q) { pill.textContent = "Loading video… " + Math.round(q * 100) + "%"; }).then(function (x) {
+        v.src = x.url; v.setAttribute("controls", ""); v._ok = true;
+        if (pill.parentNode) pill.parentNode.removeChild(pill);
+      }, function () {
+        pill.textContent = "Could not load. Tap to try again."; pill.style.cursor = "pointer";
+        pill.onclick = function () { pill.onclick = null; want(v, true); };
+      }).then(function () { busy = false; pump(); });
+    }
+    function want(v, first) { if (v._ok || queue.indexOf(v) >= 0) return; if (first) queue.unshift(v); else queue.push(v); pump(); }
+    var vids = Array.prototype.slice.call(document.querySelectorAll("video[data-f]"));
+    vids.forEach(function (v) {
+      var w = document.createElement("div"), pill = document.createElement("div");
+      w.className = "vw"; pill.className = "vl"; pill.textContent = "Video";
+      v.parentNode.insertBefore(w, v); w.appendChild(v); w.appendChild(pill); v._pill = pill;
+    });
+    if (window.IntersectionObserver) {
+      var io = new IntersectionObserver(function (list) {
+        list.forEach(function (en) { if (en.isIntersecting) { io.unobserve(en.target); want(en.target); } });
+      }, { rootMargin: "900px 0px" });
+      vids.forEach(function (v) { io.observe(v); });
+    } else vids.forEach(function (v) { want(v); });
+
+    if (check) { vids.forEach(function (v) { want(v); }); runCheck(small, vids); }
+  }
+
+  /* "Video" and "No-music version" links: first press gets the file, then a computer saves it to Downloads and a
+     phone offers its share sheet (Save Video) */
+  function saver(a, p, f) {
+    var label = a.textContent, got = null;
+    a.addEventListener("click", function (e) {
+      if (got) {
+        if (touch && navigator.canShare && window.File) {
+          var fl = new File([got.blob], f.name, { type: f.t });
+          if (navigator.canShare({ files: [fl] })) { e.preventDefault(); navigator.share({ files: [fl] }).catch(function () {}); }
+        }
+        return;                                   /* otherwise the link itself saves the file */
+      }
+      e.preventDefault();
+      if (a.getAttribute("data-busy")) return;
+      a.setAttribute("data-busy", "1"); a.textContent = label + " (getting the file…)";
+      file(p, function (q) { a.textContent = label + " (getting the file… " + Math.round(q * 100) + "%)"; }).then(function (x) {
+        got = x; a.removeAttribute("data-busy");
+        a.href = x.url; a.setAttribute("download", f.name);
+        a.textContent = label + (touch ? " (ready: tap again to save)" : " (saved to your Downloads)");
+        if (!touch) a.click();
+      }, function () { a.removeAttribute("data-busy"); a.textContent = label + " (could not load, try again)"; });
+    });
+  }
+
+  /* #...&check : a silent self-test. Opens every file, reads each video's size and length with the sound off,
+     never plays anything, and shows the result in a box. */
+  async function runCheck(small, vids) {
+    var out = { pictures: 0, pictures_ok: 0, covers: 0, covers_ok: 0, videos: [], documents: 0, documents_ok: 0,
+                other: 0, other_ok: 0, buttons: document.querySelectorAll("button[data-copy]").length, bad: [], errors: [] };
+    window.addEventListener("error", function (e) { out.errors.push(String(e.message || e.type)); }, true);
+    function picture(url) { return new Promise(function (res) { var t = new Image(); t.onload = function () { res(t.naturalWidth > 0); }; t.onerror = function () { res(false); }; t.src = url; }); }
+    await small;
+    var paths = Object.keys(M.files), used = {};
+    for (var i = 0; i < paths.length; i++) {
+      var p = paths[i], f = M.files[p];
+      try {
+        var x = await file(p);
+        if (x.blob.size !== f.s) throw new Error("size");
+        if (f.t.indexOf("image/") === 0) {
+          var cover = p.indexOf("/Covers/") >= 0; out[cover ? "covers" : "pictures"]++;
+          if (await picture(x.url)) out[cover ? "covers_ok" : "pictures_ok"]++; else out.bad.push(p);
+        } else if (f.t === "application/pdf") {
+          out.documents++;
+          var head = new Uint8Array(await x.blob.slice(0, 4).arrayBuffer());
+          if (head[0] === 37 && head[1] === 80 && head[2] === 68 && head[3] === 70) out.documents_ok++; else out.bad.push(p);
+        } else { out.other++; out.other_ok++; }
+      } catch (e) { out.bad.push(p + " (" + e.message + ")"); }
+    }
+    for (var k = 0; k < vids.length; k++) {
+      var v = vids[k], name = v.getAttribute("data-f");
+      var state = await new Promise(function (res) {
+        var t = document.createElement("video"), done = false;
+        t.muted = true; t.preload = "metadata";
+        function rep(s) { if (!done) { done = true; res([name.split("/").pop(), s, t.videoWidth, t.videoHeight, Math.round(t.duration || 0)]); } }
+        t.addEventListener("loadedmetadata", function () { rep("ok"); });
+        t.addEventListener("error", function () { rep("error " + (t.error ? t.error.code : "?")); });
+        setTimeout(function () { rep("timeout"); }, 20000);
+        file(name).then(function (x) { t.src = x.url; }, function () { rep("no file"); });
+      });
+      out.videos.push(state);
+    }
+    await new Promise(function (r) { setTimeout(r, 1500); });
+    out.players = vids.filter(function (v) { return v._ok; }).length;
+    out.shown = Array.prototype.filter.call(document.images, function (im) { return im.complete && im.naturalWidth > 0; }).length + " of " + document.images.length;
+    out.autoplay = vids.filter(function (v) { return !v.paused; }).length;
+    var vok = out.videos.filter(function (s) { return s[1] === "ok" && s[2] === 1080 && s[3] === 1920; }).length;
+    out.ok = !out.bad.length && !out.errors.length && out.pictures_ok === out.pictures && out.covers_ok === out.covers &&
+             out.documents_ok === out.documents && vok === vids.length && vids.length === 6 && out.players === 6 && out.autoplay === 0;
+    var b = document.createElement("div"); b.id = "chk";
+    b.textContent = "CHECK " + (out.ok ? "OK" : "PROBLEM") + "\npictures " + out.pictures_ok + "/" + out.pictures + "  covers " + out.covers_ok + "/" + out.covers +
+      "  videos " + vok + "/" + vids.length + " at 1080x1920\ndocuments " + out.documents_ok + "/" + out.documents + "  other files " + out.other_ok + "/" + out.other +
+      "  copy buttons " + out.buttons + "\npictures showing " + out.shown + "  players ready " + out.players + "  playing " + out.autoplay +
+      (out.bad.length ? "\nBAD: " + out.bad.join("; ") : "") + (out.errors.length ? "\nERRORS: " + out.errors.join("; ") : "");
+    document.body.appendChild(b);
+    window.checkResult = out;
+    document.title = "Check finished (you can close this tab)";
+    if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
+      try { fetch("/__report", { method: "POST", body: JSON.stringify(out) }); } catch (e) {}
+    }
+  }
+
+  async function start(code) {
+    if (!window.crypto || !crypto.subtle || !window.fetch || !enc || !window.DOMParser) return say("This page needs a newer browser. Try Safari, Chrome or Edge.", false);
+    if (!code) return say("This page opens with the full link from the message you were sent. Paste the link here.", true);
+    say("Opening…", false);
+    try {
+      K = await keys(code);
+      M = JSON.parse(new TextDecoder().decode(await unlock(await nameOf("manifest"), 0)));
+    } catch (e) {
+      K = null; M = null;
+      var net = e && (e.message === "net" || e instanceof TypeError);
+      if (net) box.value = location.href;
+      return say(net ? "Could not load the page. Check your connection, then press Open." : "That link is not complete. Copy the whole link from the message and paste it here.", true);
+    }
+    build();
+  }
+
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var c = clean(box.value);
+    if (c) try { history.replaceState(null, "", "#" + c); } catch (err) {}
+    start(c);
+  });
+  window.addEventListener("hashchange", function () { if (!M || clean(location.hash).length >= 26) location.reload(); });
+  var h = location.hash.slice(1);
+  check = /(^|&)check$/.test(h);
+  start(clean(h));
+})();
+</script>
+</body>
+</html>
