@@ -143,7 +143,8 @@ body > nav { background:#15181C !important; }
     });
     var small = pool(jobs, 4);
 
-    /* the six players: each video opens when you scroll near it, one at a time */
+    /* the players: a video opens when you scroll near it, one at a time. A video marked data-tap (the extra
+       ones further down the page) waits until it is pressed, so nobody pays for it just by scrolling past. */
     var queue = [], busy = false;
     function pump() {
       if (busy || !queue.length) return;
@@ -153,24 +154,33 @@ body > nav { background:#15181C !important; }
       file(v.getAttribute("data-f"), function (q) { pill.textContent = "Loading video… " + Math.round(q * 100) + "%"; }).then(function (x) {
         v.src = x.url; v.setAttribute("controls", ""); v._ok = true;
         if (pill.parentNode) pill.parentNode.removeChild(pill);
+        v.parentNode.style.cursor = "";
       }, function () {
+        v._q = false;
         pill.textContent = "Could not load. Tap to try again."; pill.style.cursor = "pointer";
-        pill.onclick = function () { pill.onclick = null; want(v, true); };
+        pill.onclick = function (e) { e.stopPropagation(); pill.onclick = null; want(v, true); };
       }).then(function () { busy = false; pump(); });
     }
-    function want(v, first) { if (v._ok || queue.indexOf(v) >= 0) return; if (first) queue.unshift(v); else queue.push(v); pump(); }
+    function want(v, first) { if (v._ok || v._q) return; v._q = true; if (first) queue.unshift(v); else queue.push(v); pump(); }
     var vids = Array.prototype.slice.call(document.querySelectorAll("video[data-f]"));
+    function onTap(v) { return v.hasAttribute("data-tap"); }
     vids.forEach(function (v) {
       var w = document.createElement("div"), pill = document.createElement("div");
       w.className = "vw"; pill.className = "vl"; pill.textContent = "Video";
       v.parentNode.insertBefore(w, v); w.appendChild(v); w.appendChild(pill); v._pill = pill;
+      if (onTap(v)) {
+        var f = M.files[v.getAttribute("data-f")];
+        pill.textContent = (touch ? "Tap to load · " : "Click to load · ") + Math.max(1, Math.round(f.s / 1e6)) + " MB";
+        w.style.cursor = "pointer";
+        w.addEventListener("click", function () { want(v, true); });
+      }
     });
     if (window.IntersectionObserver) {
       var io = new IntersectionObserver(function (list) {
         list.forEach(function (en) { if (en.isIntersecting) { io.unobserve(en.target); want(en.target); } });
       }, { rootMargin: "900px 0px" });
-      vids.forEach(function (v) { io.observe(v); });
-    } else vids.forEach(function (v) { want(v); });
+      vids.forEach(function (v) { if (!onTap(v)) io.observe(v); });
+    } else vids.forEach(function (v) { if (!onTap(v)) want(v); });
 
     if (check) { vids.forEach(function (v) { want(v); }); runCheck(small, vids); }
   }
@@ -250,8 +260,9 @@ body > nav { background:#15181C !important; }
       setTimeout(function () { var s = v.currentTime; v.pause(); try { v.currentTime = 0; } catch (e) {} res(Math.round(s * 10) / 10); }, 2600);
     });
     var vok = out.videos.filter(function (s) { return s[1] === "ok" && s[2] === 1080 && s[3] === 1920; }).length;
+    var need = M.players || 6;                    /* how many players the page was built with */
     out.ok = !out.bad.length && !out.errors.length && out.pictures_ok === out.pictures && out.covers_ok === out.covers &&
-             out.documents_ok === out.documents && vok === vids.length && vids.length === 6 && out.players === 6 && out.autoplay === 0 && (typeof out.played !== "number" || out.played >= 1);
+             out.documents_ok === out.documents && vok === vids.length && vids.length === need && out.players === need && out.autoplay === 0 && (typeof out.played !== "number" || out.played >= 1);
     var b = document.createElement("div"); b.id = "chk";
     b.textContent = "CHECK " + (out.ok ? "OK" : "PROBLEM") + "\npictures " + out.pictures_ok + "/" + out.pictures + "  covers " + out.covers_ok + "/" + out.covers +
       "  videos " + vok + "/" + vids.length + " at 1080x1920\ndocuments " + out.documents_ok + "/" + out.documents + "  other files " + out.other_ok + "/" + out.other +
