@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0d0e10">
+<title>Private page</title>
+<style>
+html, body { margin:0; height:100%; background:#0d0e10; color:#ECE8DF; font:18px/1.5 -apple-system, BlinkMacSystemFont, "Avenir Next", Helvetica, Arial, sans-serif; }
+#gate { min-height:100%; box-sizing:border-box; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; padding:24px; text-align:center; }
+h1 { font-size:24px; margin:0; }
+p { margin:0; color:#A9A59C; max-width:32em; }
+#bar { width:min(440px, 80vw); height:14px; border-radius:7px; background:#23272d; overflow:hidden; }
+#fill { height:100%; width:0; background:#35c46a; transition:width .25s; }
+form { display:flex; gap:10px; flex-wrap:wrap; justify-content:center; width:min(560px, 100%); }
+input { flex:1 1 260px; min-width:0; background:#16191d; border:1px solid #3a4048; border-radius:10px; padding:.7em .9em; color:inherit; font:inherit; }
+button { font:inherit; font-weight:700; border:0; border-radius:999px; padding:.7em 1.4em; background:#35c46a; color:#0d0e10; cursor:pointer; }
+[hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<div id="gate">
+  <h1>Private page</h1>
+  <p id="msg">Opening…</p>
+  <div id="bar" hidden><div id="fill"></div></div>
+  <p id="sub" hidden>This happens once. After that it also opens without internet.</p>
+  <form id="f" hidden><input id="code" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="The link you were sent" placeholder="Paste the link you were sent"><button type="submit">Open</button></form>
+</div>
+<script>
+/* Everything in this folder is stored scrambled. The key is the part of the link after the # mark, which the
+   browser keeps to itself and never sends to the server. This page checks the key, keeps it on this device for
+   the helper (sw.js) that opens the files, fetches every scrambled file once (so it also opens without internet
+   afterwards), and then opens the page that the helper unlocks. */
+(function () {
+  "use strict";
+  function byId(id) { return document.getElementById(id); }
+  var msg = byId("msg"), bar = byId("bar"), fill = byId("fill"), sub = byId("sub"), form = byId("f"), box = byId("code");
+  var HERE = new URL("./", location.href);
+  var STORE = "lock " + HERE.pathname;               /* the box this page and sw.js share */
+  var KEEP = new URL("__lock/key", HERE).href;
+  var enc = window.TextEncoder ? new TextEncoder() : null;
+  var busy = false;
+
+  function say(text, ask, part) {
+    msg.textContent = text;
+    form.hidden = !ask;
+    bar.hidden = sub.hidden = part == null;
+    if (part != null) fill.style.width = Math.round(Math.max(0, Math.min(1, part)) * 100) + "%";
+  }
+  function clean(t) {
+    t = String(t || ""); var i = t.lastIndexOf("#"); if (i >= 0) t = t.slice(i + 1);
+    return t.split("&")[0].toLowerCase().replace(/[^a-z2-7]/g, "");
+  }
+  function hex(u) { var s = ""; for (var i = 0; i < u.length; i++) s += (u[i] < 16 ? "0" : "") + u[i].toString(16); return s; }
+  function blob(name) { return new URL("d/" + name + ".bin", HERE).href; }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  async function sha(s) { return new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(s))); }
+  async function keys(code) {
+    return {
+      aes: await crypto.subtle.importKey("raw", await sha("enc|" + code), { name: "AES-CBC" }, false, ["decrypt"]),
+      mac: await crypto.subtle.importKey("raw", await sha("mac|" + code), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"])
+    };
+  }
+  async function nameOf(K, s) { return hex(new Uint8Array(await crypto.subtle.sign("HMAC", K.mac, enc.encode("name|" + s))).subarray(0, 10)); }
+  async function unlock(K, u) {
+    var n = u.length;
+    if (n < 64 || !(await crypto.subtle.verify("HMAC", K.mac, u.subarray(n - 32), u.subarray(0, n - 32)))) throw new Error("bad");
+    return crypto.subtle.decrypt({ name: "AES-CBC", iv: u.subarray(0, 16) }, K.aes, u.subarray(16, n - 32));
+  }
+
+  async function start(code) {
+    if (busy) return;
+    if (!window.crypto || !crypto.subtle || !window.fetch || !enc || !window.caches || !navigator.serviceWorker)
+      return say("This page needs Safari, Chrome or Edge in a normal tab (not a private one). If it opened inside another app, open the link in Safari.", false);
+    if (!code) return say("This page opens with the full link you were sent. Paste the link here.", true);
+    busy = true;
+    say("Opening…", false);
+    var K, mname, mbytes, M;
+    try {
+      K = await keys(code);
+      mname = await nameOf(K, "manifest");
+      var r = await fetch(blob(mname) + "?t=" + Date.now(), { cache: "no-store" });   /* ?t= skips the web cache */
+      if (r.status === 404) throw new Error("bad");
+      if (!r.ok) throw new Error("net");
+      mbytes = new Uint8Array(await r.arrayBuffer());
+      M = JSON.parse(new TextDecoder().decode(await unlock(K, mbytes)));
+    } catch (e) {
+      busy = false;
+      var net = e && (e.message === "net" || e instanceof TypeError);
+      if (net) box.value = location.href;
+      return say(net ? "Could not load. Check the Wi-Fi, then press Open." : "That link is not complete. Copy the whole link you were sent and paste it here.", true);
+    }
+    try {
+      var reg = navigator.serviceWorker.register("sw.js", { scope: "./" });
+      var cache = await caches.open(STORE);
+      await cache.put(KEEP, new Response(code, { headers: { "Content-Type": "text/plain" } }));
+      var have = {}, seen = {}, todo = [], total = 0, done = 0, missed = 0, next = 0;
+      (await cache.keys()).forEach(function (q) { have[q.url] = 1; });
+      Object.keys(M.files).forEach(function (p) {
+        var f = M.files[p];
+        if (seen[f.b]) return;
+        seen[f.b] = 1;
+        total += f.n;
+        if (have[blob(f.b)]) done += f.n; else todo.push(f);
+      });
+      say("Getting it ready…", false, total ? done / total : 1);
+      var worker = async function () {
+        while (next < todo.length) {
+          var f = todo[next++], url = blob(f.b), ok = false;
+          for (var t = 0; t < 3 && !ok; t++) {
+            try { var x = await fetch(url, { cache: "no-store" }); if (x.ok) { await cache.put(url, x); ok = true; } } catch (e) {}
+            if (!ok) await wait(700 * (t + 1));
+          }
+          if (ok) { done += f.n; say("Getting it ready…", false, done / total); } else missed++;
+        }
+      };
+      await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+      if (missed) {
+        busy = false; box.value = location.href;
+        return say("Some files did not arrive (" + missed + "). Check the Wi-Fi, then press Open. It carries on where it stopped.", true);
+      }
+      /* the list of files goes in last, so the helper never uses a half-fetched copy */
+      await cache.put(blob(mname), new Response(mbytes, { headers: { "Content-Type": "application/octet-stream" } }));
+      await reg;
+      await navigator.serviceWorker.ready;
+    } catch (e) {
+      busy = false; box.value = location.href;
+      return say("Could not get it ready (" + ((e && e.message) || "error") + "). Check the Wi-Fi, then press Open.", true);
+    }
+    say("Opening…", false, 1);
+    location.replace(HERE.pathname + location.search);     /* the helper answers this with the unlocked page */
+  }
+
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var c = clean(box.value);
+    if (c) try { history.replaceState(null, "", "#" + c); } catch (err) {}
+    start(c);
+  });
+  window.addEventListener("hashchange", function () { var c = clean(location.hash); if (c.length >= 26) start(c); });
+  start(clean(location.hash));
+})();
+</script>
+</body>
+</html>
