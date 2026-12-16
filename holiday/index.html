@@ -17,7 +17,7 @@ html, body { margin:0; background:#FFFDF9; color:#2B1B2B; font:17px/1.5 "Avenir 
 [hidden] { display:none !important; }
 .vw { position:relative; }
 .vl { position:absolute; left:50%; bottom:14px; transform:translateX(-50%); background:rgba(14,16,19,.88); color:#E8E4DA; font-size:13px; font-weight:600; padding:.45em 1em; border-radius:999px; white-space:nowrap; }
-@media (max-width:640px) { .vw { max-width:260px; } }
+@media (max-width:640px) { .vw { max-width:none; width:100%; } .vw video { width:100%; max-width:none; } }   /* on a phone each video fills its card */
 /* the page's menu bar: solid, and on a phone it scrolls away with the page so it never covers a video */
 @media (max-width:640px) { body > nav { position:static !important; } }
 #chk { position:fixed; left:10px; right:10px; bottom:10px; z-index:99; background:#0E1013; border:2px solid #FEB019; border-radius:12px; padding:12px 14px; font:600 14px/1.45 Menlo, monospace; color:#E8E4DA; white-space:pre-wrap; }
