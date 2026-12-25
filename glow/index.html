@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#FBF6EF">
+<title>A gift for you</title>
+<style id="gk-shell-style">
+html, body { margin:0; background:#FBF6EF; color:#33231F; font:18px/1.5 Georgia, "Times New Roman", serif; }
+#gk-gate { min-height:100vh; min-height:100dvh; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:28px; box-sizing:border-box; text-align:center; }
+#gk-dot { width:44px; height:44px; border-radius:50%; border:2px solid rgba(51,35,31,.18); border-top-color:#33231F; margin:0 0 22px; animation:gk-spin 1.4s linear infinite; }
+#gk-gate.stop #gk-dot { display:none; }
+#gk-msg { margin:0; max-width:22em; font-size:20px; }
+#gk-again { display:none; margin-top:22px; font:inherit; font-size:17px; border:1px solid #33231F; background:transparent; color:#33231F; border-radius:999px; padding:.55em 1.5em; cursor:pointer; }
+@keyframes gk-spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { #gk-dot { animation-duration:4s; } }
+</style>
+</head>
+<body>
+<div id="gk-gate"><div id="gk-dot" aria-hidden="true"></div><p id="gk-msg" role="status">Opening your gift…</p><button id="gk-again" type="button">Try again</button></div>
+<script id="gk-shell-script">
+/* Everything this page shows is stored scrambled. The key is the part of the link after the # mark, which the
+   browser keeps to itself and never sends to the server. */
+(function () {
+  "use strict";
+  var BROKEN = "This link is not complete. Ask Dad to send it again.";
+  var OFFLINE = "The gift could not load. Check the internet connection, then tap Try again.";
+  var OLD = "This gift needs a newer browser. Open the link in Safari or Chrome.";
+  var gate = document.getElementById("gk-gate"), msg = document.getElementById("gk-msg"), again = document.getElementById("gk-again");
+  var K = null, M = null, cache = {}, started = false;
+
+  function say(text, retry) { gate.className = "stop"; msg.textContent = text; again.style.display = retry ? "inline-block" : "none"; }
+  again.onclick = function () { location.reload(); };
+
+  function hex(u) { var s = ""; for (var i = 0; i < u.length; i++) s += (u[i] < 16 ? "0" : "") + u[i].toString(16); return s; }
+  function utf8(s) { return new TextEncoder().encode(s); }
+  function Fail(kind) { var e = new Error(kind); e.kind = kind; return e; }
+
+  async function sha(s) { return new Uint8Array(await crypto.subtle.digest("SHA-256", utf8(s))); }
+  async function keys(code) {
+    return {
+      aes: await crypto.subtle.importKey("raw", await sha("enc|" + code), { name: "AES-CBC" }, false, ["decrypt"]),
+      mac: await crypto.subtle.importKey("raw", await sha("mac|" + code), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"])
+    };
+  }
+  async function nameOf(label) {
+    return hex(new Uint8Array(await crypto.subtle.sign("HMAC", K.mac, utf8("name|" + label))).subarray(0, 12));
+  }
+  /* fetch one scrambled file, check its seal (HMAC over iv + data), then unscramble it */
+  async function unlock(name) {
+    var r;
+    try { r = await fetch("d/" + name + ".bin", { cache: "no-cache", credentials: "omit" }); } catch (e) { throw Fail("net"); }
+    if (r.status === 404) throw Fail("bad");
+    if (!r.ok) throw Fail("net");
+    var u = new Uint8Array(await r.arrayBuffer()), n = u.length;
+    if (n < 64 || (n - 48) % 16) throw Fail("bad");
+    var ok = await crypto.subtle.verify("HMAC", K.mac, u.subarray(n - 32), u.subarray(0, n - 32));
+    if (!ok) throw Fail("bad");
+    try { return await crypto.subtle.decrypt({ name: "AES-CBC", iv: u.subarray(0, 16) }, K.aes, u.subarray(16, n - 32)); }
+    catch (e) { throw Fail("bad"); }
+  }
+
+  /* the gift page asks for its pictures, videos and the PDF through this: one promise per path, a blob: URL */
+  function asset(path) {
+    var f = M && M.files[path];
+    if (!f) return Promise.resolve(path);
+    if (!cache[path]) {
+      cache[path] = unlock(f.b).then(function (buf) { return URL.createObjectURL(new Blob([buf], { type: f.t })); });
+      cache[path].catch(function () { delete cache[path]; });
+    }
+    return cache[path];
+  }
+
+  function show(html) {
+    var doc = new DOMParser().parseFromString(html, "text/html");
+    window.GK_asset = asset;
+    var head = document.head, body = document.body;
+    /* clear the shell, keep only the charset line */
+    Array.prototype.slice.call(head.childNodes).forEach(function (n) {
+      if (!(n.nodeType === 1 && n.tagName === "META" && n.hasAttribute("charset"))) head.removeChild(n);
+    });
+    while (body.firstChild) body.removeChild(body.firstChild);
+    Array.prototype.slice.call(doc.documentElement.attributes).forEach(function (a) { document.documentElement.setAttribute(a.name, a.value); });
+    Array.prototype.slice.call(doc.body.attributes).forEach(function (a) { body.setAttribute(a.name, a.value); });
+    document.title = doc.title || document.title;
+    Array.prototype.slice.call(doc.head.childNodes).forEach(function (n) {
+      if (n.nodeType === 1 && n.tagName === "META" && n.hasAttribute("charset")) return;
+      if (n.nodeType === 1 && n.tagName === "SCRIPT") return;
+      head.appendChild(document.importNode(n, true));
+    });
+    /* body in order; an inline script added this way runs at once, so the three page scripts run in order */
+    Array.prototype.slice.call(doc.body.childNodes).forEach(function (n) {
+      if (n.nodeType === 1 && n.tagName === "SCRIPT") {
+        var s = document.createElement("script");
+        s.text = n.textContent;
+        body.appendChild(s);
+      } else {
+        body.appendChild(document.importNode(n, true));
+      }
+    });
+  }
+
+  async function start() {
+    if (!window.crypto || !crypto.subtle || !window.fetch || !window.TextEncoder || !window.DOMParser || !window.Blob || !window.URL) return say(OLD, false);
+    var code = (location.hash || "").replace(/^#/, "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 43);
+    if (code.length !== 43) return say(BROKEN, false);
+    try {
+      K = await keys(code);
+      M = JSON.parse(new TextDecoder().decode(await unlock(await nameOf("manifest"))));
+      if (!M || !M.files || !M.page) throw Fail("bad");
+      var page = new TextDecoder().decode(await unlock(M.page));
+      started = true;
+      show(page);
+    } catch (e) {
+      K = null; M = null;
+      say(e && e.kind === "net" ? OFFLINE : BROKEN, e && e.kind === "net");
+    }
+  }
+
+  setTimeout(function () { if (!started && !/stop/.test(gate.className)) say(OFFLINE, true); }, 60000);
+  /* a link inside the page that points to a section scrolls there without touching the address bar, so the key stays in the link */
+  document.addEventListener("click", function (e) {
+    if (!started || e.defaultPrevented) return;
+    var a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+    var h = a ? a.getAttribute("href") : "";
+    if (!h || h.charAt(0) !== "#" || h.length < 2) return;
+    var t = document.getElementById(h.slice(1));
+    e.preventDefault();
+    if (t) t.scrollIntoView({ behavior: "smooth" });
+  });
+  var first = location.hash;
+  window.addEventListener("hashchange", function () {
+    var h = (location.hash || "").replace(/^#/, "");
+    if (/^[A-Za-z0-9_-]{43}$/.test(h) && "#" + h !== first) location.reload();
+  });
+  start();
+})();
+</script>
+</body>
+</html>
